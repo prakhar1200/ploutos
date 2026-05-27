@@ -1,0 +1,176 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────
+# Ploutos — local development stack
+# Run: docker compose up --build
+# ─────────────────────────────────────────────────────
+
+x-common-env: &common-env
+  APP_ENV: ${APP_ENV:-development}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  EVENT_BUS_DRIVER: ${EVENT_BUS_DRIVER:-redis}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+  POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+  POSTGRES_DB: ${POSTGRES_DB:-ploutos}
+  POSTGRES_USER: ${POSTGRES_USER:-ploutos}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_in_production}
+
+services:
+
+  # ── Infrastructure ───────────────────────────────
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ploutos}
+      POSTGRES_USER: ${POSTGRES_USER:-ploutos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_in_production}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./services/observability/src/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ploutos}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ── Gateway ──────────────────────────────────────
+
+  gateway:
+    image: traefik:v3.0
+    restart: unless-stopped
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:8080"
+    ports:
+      - "8080:8080"
+      - "8090:8080"  # Traefik dashboard
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  # ── Observability ────────────────────────────────
+
+  observability:
+    build:
+      context: ./services/observability
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.observability.rule=PathPrefix(`/api/analysis`)"
+      - "traefik.http.services.observability.loadbalancer.server.port=8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Market Data ──────────────────────────────────
+
+  market-data:
+    build:
+      context: ./services/market-data
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      POLYGON_API_KEY: ${POLYGON_API_KEY}
+      AGENT_POLL_INTERVAL: ${AGENT_POLL_INTERVAL:-60}
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Agent Reasoning ──────────────────────────────
+
+  agent-reasoning:
+    build:
+      context: ./services/agent-reasoning
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      STRATEGY_SKILL: ${STRATEGY_SKILL:-spx_0dte}
+      AGENT_MODEL: ${AGENT_MODEL:-claude-sonnet-4-6}
+    depends_on:
+      redis:
+        condition: service_healthy
+      observability:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Notification ─────────────────────────────────
+
+  notification:
+    build:
+      context: ./services/notification
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      NOTIFICATION_CHANNEL: ${NOTIFICATION_CHANNEL:-none}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Execution ────────────────────────────────────
+
+  execution:
+    build:
+      context: ./services/execution
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      EXECUTION_MODE: ${EXECUTION_MODE:-alert}
+      SCHWAB_API_KEY: ${SCHWAB_API_KEY:-}
+      SCHWAB_API_SECRET: ${SCHWAB_API_SECRET:-}
+      RISK_MAX_TRADE_DOLLARS: ${RISK_MAX_TRADE_DOLLARS:-500}
+      RISK_DAILY_LOSS_LIMIT: ${RISK_DAILY_LOSS_LIMIT:-1000}
+    depends_on:
+      redis:
+        condition: service_healthy
+      observability:
+        condition: service_healthy
+
+volumes:
+  postgres_data:

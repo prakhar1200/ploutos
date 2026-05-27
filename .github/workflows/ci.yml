@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install ruff
+      - run: ruff check .
+
+  test-core:
+    name: Test ploutos-core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -e libs/ploutos-core pytest
+      - run: pytest libs/ploutos-core/tests/ -v
+
+  test-market-data:
+    name: Test market-data
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          pip install -e libs/ploutos-core
+          pip install -r services/market-data/requirements.txt
+          pip install pytest
+      - run: pytest services/market-data/tests/ -v
+
+  test-agent-reasoning:
+    name: Test agent-reasoning
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          pip install -e libs/ploutos-core
+          pip install -r services/agent-reasoning/requirements.txt
+          pip install pytest
+      - run: pytest services/agent-reasoning/tests/ -v
+
+  docker-build:
+    name: Docker build check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build market-data
+        run: docker build -f services/market-data/Dockerfile .
+      - name: Build agent-reasoning
+        run: docker build -f services/agent-reasoning/Dockerfile .
+      - name: Build notification
+        run: docker build -f services/notification/Dockerfile .
